@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Morse Beam</title>
+<meta name="theme-color" content="#0d2440">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Morse Beam">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:#141414;color:#fff;font:16px/1.45 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);min-height:100vh}
+nav{display:flex;gap:8px;padding:8px;background:#232323;position:sticky;top:0;z-index:5}
+nav button{flex:1}
+button{font:600 16px inherit;font-family:inherit;padding:12px 10px;min-height:48px;border-radius:8px;border:0;background:#ddd;color:#111}
+button:disabled{background:#555;color:#999}
+.view{padding:16px 20px 32px;display:none}
+.view.on{display:block}
+h1{font-size:26px;margin:4px 0 6px}
+.dim{color:#aaa;font-size:14px}
+.stack{display:grid;gap:12px;margin-top:14px}
+input[type=text]{width:100%;font-size:18px;padding:12px;border-radius:8px;border:0;background:#323232;color:#fff}
+input[type=range]{width:100%;height:36px;accent-color:#ffc400}
+label.radio{display:flex;align-items:center;gap:10px;font-size:18px;padding:6px 0}
+label.radio input{width:22px;height:22px;accent-color:#7cd34a}
+#preview,#status,#rxStatus{font-size:14px;color:#bbb;white-space:pre-wrap}
+#flash{position:fixed;inset:0;background:#000;display:none;z-index:20}
+#camWrap{position:relative;width:100%;aspect-ratio:3/4;background:#000;overflow:hidden;margin:-16px -20px 0;width:calc(100% + 40px)}
+#cam{width:100%;height:100%;object-fit:cover;display:block}
+#box{position:absolute;left:50%;top:50%;width:20%;aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #00e000}
+#decoded{font-size:24px;min-height:34px;word-break:break-word}
+</style>
+</head>
+<body>
+<nav>
+  <button id="nHome">Home</button>
+  <button id="nSend">Send</button>
+  <button id="nRecv">Receive</button>
+</nav>
+
+<section class="view on" id="vHome">
+  <h1>Morse Beam</h1>
+  <p class="dim">Send flashes a message in Morse. Receive reads flashes through the camera.</p>
+  <div class="stack">
+    <button id="hSend">Send</button>
+    <button id="hRecv">Receive</button>
+  </div>
+  <p class="dim">Web version (untested on iPhone). Speed must match on both phones.</p>
+</section>
+
+<section class="view" id="vSend">
+  <h1>Send</h1>
+  <div class="stack">
+    <input type="text" id="msg" placeholder="Type a message" autocapitalize="characters" autocomplete="off">
+    <div id="preview"></div>
+    <div><span id="wpmLabelS"></span><input type="range" id="wpmS" min="5" max="20" step="1"></div>
+    <div>
+      <label class="radio"><input type="radio" name="src" value="torch" checked> Torch</label>
+      <label class="radio"><input type="radio" name="src" value="screen"> Screen</label>
+    </div>
+    <button id="sendBtn">Send</button>
+    <button id="stopBtn">Stop</button>
+    <div id="status"></div>
+  </div>
+</section>
+
+<section class="view" id="vRecv">
+  <div id="camWrap"><video id="cam" playsinline muted autoplay></video><div id="box"></div></div>
+  <div class="stack">
+    <div class="dim">Aim the box at the other phone's light.</div>
+    <div id="rxStatus">Camera not started.</div>
+    <div id="decoded"></div>
+    <div><span id="wpmLabelR"></span><input type="range" id="wpmR" min="5" max="20" step="1"></div>
+    <button id="clearBtn">Clear text</button>
+    <div class="dim" id="camInfo"></div>
+  </div>
+</section>
+
+<div id="flash"></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+
+/* ---------- Morse ---------- */
+const TABLE = {A:".-",B:"-...",C:"-.-.",D:"-..",E:".",F:"..-.",G:"--.",H:"....",I:"..",J:".---",K:"-.-",L:".-..",
+M:"--",N:"-.",O:"---",P:".--.",Q:"--.-",R:".-.",S:"...",T:"-",U:"..-",V:"...-",W:".--",X:"-..-",Y:"-.--",Z:"--..",
+"0":"-----","1":".----","2":"..---","3":"...--","4":"....-","5":".....","6":"-....","7":"--...","8":"---..","9":"----.",
+".":".-.-.-",",":"--..--","?":"..--..","/":"-..-.","!":"-.-.--"};
+const REVERSE = Object.fromEntries(Object.entries(TABLE).map(([k,v])=>[v,k]));
+
+/* Same timing as the Android app: dot 1, dash 3, gap in letter 1, between letters 3, between words 7. */
+function timeline(text){
+  const out=[];
+  const words=text.toUpperCase().trim().split(/\s+/).map(w=>[...w].filter(c=>TABLE[c]).join('')).filter(w=>w);
+  words.forEach((w,wi)=>{
+    [...w].forEach((ch,li)=>{
+      const code=TABLE[ch];
+      [...code].forEach((s,si)=>{ out.push([true, s==='.'?1:3]); if(si<code.length-1) out.push([false,1]); });
+      if(li<w.length-1) out.push([false,3]);
+    });
+    if(wi<words.length-1) out.push([false,7]);
+  });
+  return out;
+}
+const dotsDashes = t => t.toUpperCase().trim().split(/\s+/).map(w=>[...w].map(c=>TABLE[c]).filter(Boolean).join(' ')).join(' / ');
+
+/* ---------- shared speed ---------- */
+let wpm = 10;
+try { wpm = +localStorage.getItem('mb_wpm') || 10; } catch(e){}
+const unitMs = () => 1200 / wpm;
+function syncWpm(){
+  for (const id of ['wpmS','wpmR']) $(id).value = wpm;
+  const t = `Speed: ${wpm} words per minute (must match the other phone)`;
+  $('wpmLabelS').textContent = t; $('wpmLabelR').textContent = t;
+  decoder.unitMs = unitMs();
+  try { localStorage.setItem('mb_wpm', wpm); } catch(e){}
+}
+for (const id of ['wpmS','wpmR']) $(id).addEventListener('input', e => { wpm = +e.target.value; syncWpm(); });
+
+/* ---------- navigation ---------- */
+let screen = 'home';
+function show(name){
+  stopSending(); stopCamera();
+  screen = name;
+  for (const [v,n] of [['vHome','home'],['vSend','send'],['vRecv','recv']]) $(v).classList.toggle('on', n===name);
+  $('nHome').disabled = name==='home'; $('nSend').disabled = name==='send'; $('nRecv').disabled = name==='recv';
+  if (name==='recv') startReceive();
+}
+$('nHome').onclick = () => show('home');
+$('nSend').onclick = $('hSend').onclick = () => show('send');
+$('nRecv').onclick = $('hRecv').onclick = () => show('recv');
+
+/* ---------- wake lock (keep screen on) ---------- */
+let wake = null;
+async function keepAwake(on){
+  try {
+    if (on && !wake && navigator.wakeLock) wake = await navigator.wakeLock.request('screen');
+    if (!on && wake) { await wake.release(); wake = null; }
+  } catch(e){ wake = null; }
+}
+
+/* ---------- sending ---------- */
+let sending = false, torchStream = null, torchTrack = null;
+$('msg').addEventListener('input', () => { $('preview').textContent = dotsDashes($('msg').value); });
+
+async function openTorch(){
+  torchStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  torchTrack = torchStream.getVideoTracks()[0];
+}
+async function setTorch(on){
+  if (!torchTrack) return;
+  await torchTrack.applyConstraints({ advanced: [{ torch: on }] });
+}
+function closeTorch(){
+  if (torchStream) torchStream.getTracks().forEach(t => t.stop());
+  torchStream = null; torchTrack = null;
+}
+
+const sleepUntil = t => new Promise(r => setTimeout(r, Math.max(0, t - performance.now())));
+
+async function sendMessage(){
+  const text = $('msg').value;
+  const seq = timeline(text);
+  if (!seq.length) { $('status').textContent = 'Nothing to send.'; return; }
+  $('preview').textContent = dotsDashes(text);
+  const useTorch = document.querySelector('input[name=src]:checked').value === 'torch';
+  const u = unitMs();
+  sending = true;
+  keepAwake(true);
+
+  let setLight;
+  const switchTimes = [];
+  if (useTorch) {
+    $('status').textContent = 'Starting camera for the torch…';
+    try {
+      await openTorch();
+      await setTorch(false);
+    } catch (e) {
+      closeTorch(); sending = false; keepAwake(false);
+      $('status').textContent = 'Torch not available here: ' + (e.message || e.name) + '\nTry Screen instead.';
+      return;
+    }
+    setLight = async on => {
+      const t0 = performance.now();
+      try { await setTorch(on); } catch(e){}
+      switchTimes.push(performance.now() - t0);
+    };
+    $('status').textContent = 'Sending with torch…';
+  } else {
+    $('flash').style.display = 'block';
+    $('flash').style.background = '#000';
+    setLight = async on => { $('flash').style.background = on ? '#fff' : '#000'; };
+  }
+
+  let t = performance.now() + 1000;       // 1 s dark lead-in
+  await sleepUntil(t);
+  let late = 0;
+  for (const [on, n] of seq) {
+    if (!sending) break;
+    await setLight(on);
+    t += n * u;
+    if (performance.now() > t) late++;
+    await sleepUntil(t);
+  }
+  await setLight(false);
+  const wasStopped = !sending;
+  finishSending();
+  if (useTorch) {
+    const avg = switchTimes.length ? switchTimes.reduce((a,b)=>a+b,0)/switchTimes.length : 0;
+    const max = switchTimes.length ? Math.max(...switchTimes) : 0;
+    $('status').textContent = (wasStopped ? 'Stopped.' : 'Sent.') +
+      `\nTorch switch time: average ${avg.toFixed(0)} ms, slowest ${max.toFixed(0)} ms (1 unit = ${u.toFixed(0)} ms)` +
+      (late ? `\n${late} steps ran late` : '');
+  } else {
+    $('status').textContent = wasStopped ? 'Stopped.' : 'Sent.';
+  }
+}
+function finishSending(){
+  sending = false;
+  closeTorch();
+  $('flash').style.display = 'none';
+  keepAwake(false);
+}
+function stopSending(){ if (sending) sending = false; else { closeTorch(); $('flash').style.display='none'; } }
+$('sendBtn').onclick = () => { if (!sending) sendMessage(); };
+$('stopBtn').onclick = () => { sending = false; $('status').textContent = 'Stopping…'; };
+$('flash').onclick = () => { sending = false; };
+
+/* ---------- decoder (same logic as the Android app) ---------- */
+const decoder = {
+  unitMs: 120, init: false, minB: 0, maxB: 0, last: 0, start: 0,
+  lit: false, sym: '', text: '', spaceDone: true, level: 0,
+  MIN_CONTRAST: 50, DRIFT: 20,
+  feed(b, tMs){
+    this.level = b;
+    if (!this.init) { this.init = true; this.minB = this.maxB = b; this.last = this.start = tMs; return; }
+    const dt = (tMs - this.last) / 1000; this.last = tMs;
+    const d = this.DRIFT * dt;
+    this.maxB = Math.max(b, this.maxB - d);
+    this.minB = Math.min(b, this.minB + d);
+    const c = this.maxB - this.minB;
+    const newLit = c < this.MIN_CONTRAST ? false : (this.lit ? b > this.minB + 0.4*c : b > this.minB + 0.6*c);
+    const dur = tMs - this.start;
+    if (newLit !== this.lit) {
+      if (this.lit) this.sym += dur < 2*this.unitMs ? '.' : '-';
+      this.lit = newLit; this.start = tMs;
+    } else if (!this.lit) {
+      if (this.sym && dur >= 2*this.unitMs) { this.text += REVERSE[this.sym] || '?'; this.sym = ''; this.spaceDone = false; }
+      if (!this.spaceDone && !this.sym && dur >= 5*this.unitMs) { this.text += ' '; this.spaceDone = true; }
+    }
+  },
+  clear(){ this.text = ''; this.sym = ''; this.spaceDone = true; }
+};
+$('clearBtn').onclick = () => { decoder.clear(); $('decoded').textContent = ''; };
+
+/* ---------- receiving ---------- */
+let camStream = null, receiving = false, lastFrame = 0, fps = 0, lastUi = 0;
+const sampleCanvas = document.createElement('canvas');
+sampleCanvas.width = sampleCanvas.height = 24;
+const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+async function startReceive(){
+  const video = $('cam');
+  $('rxStatus').textContent = 'Starting camera…';
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
+      audio: false });
+  } catch (e) {
+    $('rxStatus').textContent = 'Camera not available: ' + (e.message || e.name);
+    return;
+  }
+  if (screen !== 'recv') { camStream.getTracks().forEach(t => t.stop()); camStream = null; return; }
+  video.srcObject = camStream;
+  try { await video.play(); } catch(e){}
+  const s = camStream.getVideoTracks()[0].getSettings();
+  $('camInfo').textContent = `Camera ${s.width||'?'}x${s.height||'?'}, requested frame rate ${s.frameRate ? Math.round(s.frameRate) : '?'}`;
+  decoder.init = false; decoder.lit = false;
+  receiving = true; lastFrame = 0; fps = 0;
+  keepAwake(true);
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onFrame);
+  else requestAnimationFrame(onRaf);
+}
+
+/* Average brightness of the centre square: 1/5 of the picture's short side, like the Android app. */
+function boxBrightness(video){
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return null;
+  const side = Math.min(w, h) / 5;
+  sctx.drawImage(video, (w - side)/2, (h - side)/2, side, side, 0, 0, 24, 24);
+  const d = sctx.getImageData(0, 0, 24, 24).data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+  return sum / (d.length / 4);
+}
+
+function handle(tMs){
+  const video = $('cam');
+  const b = boxBrightness(video);
+  if (b === null) return;
+  decoder.feed(b, tMs);
+  if (lastFrame) { const inst = 1000 / Math.max(1, tMs - lastFrame); fps = fps ? fps*0.9 + inst*0.1 : inst; }
+  lastFrame = tMs;
+  const now = performance.now();
+  if (now - lastUi > 50) {
+    lastUi = now;
+    $('rxStatus').textContent =
+      `Light: ${decoder.level.toFixed(0)}   (dark ${decoder.minB.toFixed(0)} / bright ${decoder.maxB.toFixed(0)})   ${decoder.lit ? 'ON ' : 'off'}   ${fps.toFixed(0)} fps\nCurrent letter: ${decoder.sym}`;
+    $('decoded').textContent = decoder.text;
+  }
+}
+function onFrame(now, meta){
+  if (!receiving) return;
+  handle(meta && meta.captureTime ? meta.captureTime : (meta && meta.mediaTime != null ? meta.mediaTime*1000 : now));
+  $('cam').requestVideoFrameCallback(onFrame);
+}
+function onRaf(now){
+  if (!receiving) return;
+  handle(now);
+  requestAnimationFrame(onRaf);
+}
+function stopCamera(){
+  receiving = false;
+  if (camStream) camStream.getTracks().forEach(t => t.stop());
+  camStream = null;
+  $('cam').srcObject = null;
+  keepAwake(false);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { sending = false; if (screen === 'recv') stopCamera(); }
+  else if (screen === 'recv' && !receiving) startReceive();
+});
+
+syncWpm();
+show('home');
+}
+</script>
+</body>
+</html>
