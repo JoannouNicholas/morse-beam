@@ -35,6 +35,15 @@ label.radio input{width:22px;height:22px;accent-color:#7cd34a}
 #cam{width:100%;height:100%;object-fit:cover;display:block}
 #box{position:absolute;left:50%;top:50%;width:20%;aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #00e000}
 #decoded{font-size:24px;min-height:34px;word-break:break-word}
+#tWrap{position:relative;width:50%;aspect-ratio:3/4;background:#000;overflow:hidden;margin:0 auto}
+#tcam{width:100%;height:100%;object-fit:cover;display:block}
+#tbox{position:absolute;left:50%;top:50%;width:20%;aspect-ratio:1;transform:translate(-50%,-50%);border:3px solid #00e000}
+#turn{font-size:18px;color:#7cd34a}
+#incoming{color:#ffd84a;font-size:16px;min-height:22px}
+#log{white-space:pre-wrap;font-size:16px}
+textarea{width:100%;font-size:18px;padding:12px;border-radius:8px;border:0;background:#323232;color:#fff;min-height:70px;text-transform:uppercase}
+.row{display:flex;gap:8px}.row button{flex:1}
+label.chk{display:flex;align-items:center;gap:10px;font-size:16px}label.chk input{width:22px;height:22px}
 </style>
 </head>
 <body>
@@ -42,6 +51,7 @@ label.radio input{width:22px;height:22px;accent-color:#7cd34a}
   <button id="nHome">Home</button>
   <button id="nSend">Send</button>
   <button id="nRecv">Receive</button>
+  <button id="nTalk">Talk</button>
 </nav>
 
 <section class="view on" id="vHome">
@@ -50,6 +60,7 @@ label.radio input{width:22px;height:22px;accent-color:#7cd34a}
   <div class="stack">
     <button id="hSend">Send</button>
     <button id="hRecv">Receive</button>
+    <button id="hTalk">Talk</button>
   </div>
   <p class="dim">Web version (untested on iPhone). Speed must match on both phones.</p>
 </section>
@@ -79,6 +90,23 @@ label.radio input{width:22px;height:22px;accent-color:#7cd34a}
     <div><span id="wpmLabelR"></span><input type="range" id="wpmR" min="5" max="20" step="1"></div>
     <button id="clearBtn">Clear text</button>
     <div class="dim" id="camInfo"></div>
+  </div>
+</section>
+
+<section class="view" id="vTalk">
+  <div id="tWrap"><video id="tcam" playsinline muted autoplay></video><div id="tbox"></div></div>
+  <div class="stack">
+    <div id="turn">Your turn, or wait for the other phone</div>
+    <div class="dim" id="tStatus">Camera not started.</div>
+    <div id="incoming"></div>
+    <div id="log"></div>
+    <textarea id="tMsg" placeholder="Press Speak, or type" autocapitalize="characters" autocomplete="off"></textarea>
+    <div class="dim" id="willSend"></div>
+    <div class="row"><button id="speakBtn">Speak</button><button id="tSendBtn">Send</button></div>
+    <label class="chk"><input type="checkbox" id="mute"> Mute (don't read messages aloud)</label>
+    <div><span id="wpmLabelT"></span><input type="range" id="wpmT" min="5" max="20" step="1"></div>
+    <button id="clearLog">Clear conversation</button>
+    <div class="dim" id="tCamInfo"></div>
   </div>
 </section>
 
@@ -116,26 +144,28 @@ let wpm = 10;
 try { wpm = +localStorage.getItem('mb_wpm') || 10; } catch(e){}
 const unitMs = () => 1200 / wpm;
 function syncWpm(){
-  for (const id of ['wpmS','wpmR']) $(id).value = wpm;
+  for (const id of ['wpmS','wpmR','wpmT']) $(id).value = wpm;
   const t = `Speed: ${wpm} words per minute (must match the other phone)`;
-  $('wpmLabelS').textContent = t; $('wpmLabelR').textContent = t;
+  $('wpmLabelS').textContent = t; $('wpmLabelR').textContent = t; $('wpmLabelT').textContent = t;
   decoder.unitMs = unitMs();
   try { localStorage.setItem('mb_wpm', wpm); } catch(e){}
 }
-for (const id of ['wpmS','wpmR']) $(id).addEventListener('input', e => { wpm = +e.target.value; syncWpm(); });
+for (const id of ['wpmS','wpmR','wpmT']) $(id).addEventListener('input', e => { wpm = +e.target.value; syncWpm(); });
 
 /* ---------- navigation ---------- */
 let screen = 'home';
 function show(name){
-  stopSending(); stopCamera();
+  stopSending(); stopCamera(); stopTalk();
   screen = name;
-  for (const [v,n] of [['vHome','home'],['vSend','send'],['vRecv','recv']]) $(v).classList.toggle('on', n===name);
-  $('nHome').disabled = name==='home'; $('nSend').disabled = name==='send'; $('nRecv').disabled = name==='recv';
+  for (const [v,n] of [['vHome','home'],['vSend','send'],['vRecv','recv'],['vTalk','talk']]) $(v).classList.toggle('on', n===name);
+  $('nHome').disabled = name==='home'; $('nSend').disabled = name==='send'; $('nRecv').disabled = name==='recv'; $('nTalk').disabled = name==='talk';
   if (name==='recv') startReceive();
+  if (name==='talk') startTalk();
 }
 $('nHome').onclick = () => show('home');
 $('nSend').onclick = $('hSend').onclick = () => show('send');
 $('nRecv').onclick = $('hRecv').onclick = () => show('recv');
+$('nTalk').onclick = $('hTalk').onclick = () => { unlockSpeech(); show('talk'); };
 
 /* ---------- wake lock (keep screen on) ---------- */
 let wake = null;
@@ -256,7 +286,8 @@ const decoder = {
       if (!this.spaceDone && !this.sym && dur >= 5*this.unitMs) { this.text += ' '; this.spaceDone = true; }
     }
   },
-  clear(){ this.text = ''; this.sym = ''; this.spaceDone = true; }
+  clear(){ this.text = ''; this.sym = ''; this.spaceDone = true; },
+  reset(){ this.init = false; this.lit = false; this.clear(); }
 };
 $('clearBtn').onclick = () => { decoder.clear(); $('decoded').textContent = ''; };
 
@@ -335,9 +366,160 @@ function stopCamera(){
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { sending = false; if (screen === 'recv') stopCamera(); }
+  if (document.hidden) { sending = false; if (screen === 'recv') stopCamera(); if (screen === 'talk') stopTalk(); }
   else if (screen === 'recv' && !receiving) startReceive();
+  else if (screen === 'talk' && !talking) startTalk();
 });
+
+/* ---------- talk ----------
+   Speak (or type) -> check -> Send flashes the message plus "K" (over) on the torch.
+   The same camera then watches the other phone; when its message ends with "K",
+   the text is shown and read aloud (unless muted). Our own flashes are ignored while sending. */
+let talkStream = null, talkTrack = null, talking = false, talkSending = false, tLastFrame = 0, tLastUi = 0;
+let muted = false;
+try { muted = localStorage.getItem('mb_mute') === '1'; } catch(e){}
+$('mute').checked = muted;
+$('mute').onchange = e => { muted = e.target.checked; try { localStorage.setItem('mb_mute', muted ? '1' : '0'); } catch(e){} if (muted && window.speechSynthesis) speechSynthesis.cancel(); };
+$('clearLog').onclick = () => { $('log').textContent = ''; };
+
+const sendable = t => t.toUpperCase().split('').map(c => TABLE[c] ? c : ' ').join('').trim().replace(/\s+/g, ' ');
+$('tMsg').addEventListener('input', () => {
+  const m = sendable($('tMsg').value);
+  $('willSend').textContent = m ? `Will send: ${m}  (then K = over)` : '';
+});
+
+/* iPhones only allow speech output after a tap; this "unlocks" it when Talk is opened. */
+function unlockSpeech(){
+  try { if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch(e){}
+}
+function say(text){
+  if (muted || !window.speechSynthesis) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.toLowerCase()); u.lang = 'en-GB'; speechSynthesis.speak(u); } catch(e){}
+}
+function addLog(who, text){ $('log').textContent += `${who}: ${text}\n`; }
+
+async function startTalk(){
+  const video = $('tcam');
+  $('tStatus').textContent = 'Starting camera…';
+  try {
+    talkStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
+      audio: false });
+  } catch (e) {
+    $('tStatus').textContent = 'Camera not available: ' + (e.message || e.name);
+    return;
+  }
+  if (screen !== 'talk') { talkStream.getTracks().forEach(t => t.stop()); talkStream = null; return; }
+  talkTrack = talkStream.getVideoTracks()[0];
+  video.srcObject = talkStream;
+  try { await video.play(); } catch(e){}
+  const st = talkTrack.getSettings();
+  $('tCamInfo').textContent = `Camera ${st.width||'?'}x${st.height||'?'}, requested frame rate ${st.frameRate ? Math.round(st.frameRate) : '?'}`;
+  decoder.reset();
+  talking = true; tLastFrame = 0;
+  keepAwake(true);
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onTalkFrame);
+  else requestAnimationFrame(onTalkRaf);
+}
+function stopTalk(){
+  talking = false; talkSending = false;
+  if (recog) { try { recog.abort(); } catch(e){} recog = null; $('speakBtn').textContent = 'Speak'; }
+  if (talkStream) talkStream.getTracks().forEach(t => t.stop());
+  talkStream = null; talkTrack = null;
+  $('tcam').srcObject = null;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  keepAwake(false);
+}
+
+function handleTalk(tMs){
+  if (talkSending) return;
+  const b = boxBrightness($('tcam'));
+  if (b === null) return;
+  decoder.feed(b, tMs);
+  const d = decoder.text, tr = d.trimEnd();
+  if (d.endsWith(' ') && (tr === 'K' || tr.endsWith(' K'))) {
+    const got = tr.slice(0, -1).trim();
+    decoder.clear();
+    if (got) {
+      addLog('Them', got);
+      $('incoming').textContent = '';
+      $('turn').textContent = 'Your turn';
+      say(got);
+    }
+    return;
+  }
+  const now = performance.now();
+  if (now - tLastUi > 100) {
+    tLastUi = now;
+    $('tStatus').textContent = `Light ${decoder.level.toFixed(0)} (dark ${decoder.minB.toFixed(0)} / bright ${decoder.maxB.toFixed(0)}) ${decoder.lit ? 'ON' : 'off'}`;
+    $('incoming').textContent = (d.trim() || decoder.sym) ? 'Receiving: ' + d + decoder.sym : '';
+  }
+}
+function onTalkFrame(now, meta){
+  if (!talking) return;
+  handleTalk(meta && meta.captureTime ? meta.captureTime : (meta && meta.mediaTime != null ? meta.mediaTime*1000 : now));
+  $('tcam').requestVideoFrameCallback(onTalkFrame);
+}
+function onTalkRaf(now){ if (!talking) return; handleTalk(now); requestAnimationFrame(onTalkRaf); }
+
+/* Speech to text: fills the box for checking. Nothing is sent until Send is pressed. */
+let recog = null;
+$('speakBtn').onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { $('willSend').textContent = "Speech recognition isn't available in this browser. Type instead."; return; }
+  if (recog) { try { recog.stop(); } catch(e){} return; }
+  recog = new SR();
+  recog.lang = 'en-GB'; recog.interimResults = true; recog.continuous = false;
+  recog.onstart = () => { $('speakBtn').textContent = 'Listening… (tap to stop)'; };
+  recog.onresult = e => {
+    let t = '';
+    for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+    $('tMsg').value = t.toUpperCase();
+    $('tMsg').dispatchEvent(new Event('input'));
+  };
+  recog.onerror = e => { $('willSend').textContent = `Didn't catch that (${e.error}). Try again.`; };
+  recog.onend = () => { $('speakBtn').textContent = 'Speak'; recog = null; };
+  try { recog.start(); } catch(e){ recog = null; $('willSend').textContent = 'Could not start listening: ' + e.message; }
+};
+
+$('tSendBtn').onclick = async () => {
+  if (talkSending || !talkTrack) return;
+  const msg = sendable($('tMsg').value);
+  if (!msg) { $('willSend').textContent = 'Nothing to send.'; return; }
+  const seq = timeline(msg + ' K');
+  talkSending = true;
+  $('tSendBtn').disabled = true; $('speakBtn').disabled = true;
+  $('turn').textContent = 'Sending… keep aimed at the other phone';
+  const setT = async on => { try { await talkTrack.applyConstraints({ advanced: [{ torch: on }] }); } catch(e){ throw e; } };
+  const u = unitMs();
+  const times = [];
+  let failed = null;
+  try {
+    await setT(false);
+    let t = performance.now() + 1000;
+    await sleepUntil(t);
+    for (const [on, n] of seq) {
+      if (!talkSending) break;
+      const t0 = performance.now();
+      await setT(on);
+      times.push(performance.now() - t0);
+      t += n * u;
+      await sleepUntil(t);
+    }
+    await setT(false);
+  } catch (e) { failed = e; }
+  const wasStopped = !talkSending;
+  talkSending = false;
+  decoder.reset();
+  $('tSendBtn').disabled = false; $('speakBtn').disabled = false;
+  if (failed) { $('turn').textContent = 'Torch not available: ' + (failed.message || failed.name); return; }
+  if (wasStopped) return;
+  addLog('You', msg);
+  $('tMsg').value = ''; $('willSend').textContent = '';
+  const avg = times.length ? times.reduce((a,b)=>a+b,0)/times.length : 0;
+  $('turn').textContent = 'Sent. Waiting for reply…';
+  $('tCamInfo').textContent += `\nLast send: torch switch average ${avg.toFixed(0)} ms, slowest ${Math.max(0,...times).toFixed(0)} ms`;
+};
 
 syncWpm();
 show('home');
