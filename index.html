@@ -75,6 +75,7 @@ label.chk{display:flex;align-items:center;gap:10px;font-size:16px}label.chk inpu
       <label class="radio"><input type="radio" name="src" value="torch" checked> Torch</label>
       <label class="radio"><input type="radio" name="src" value="screen"> Screen</label>
     </div>
+    <label class="radio"><input type="checkbox" id="addK"> Add K (over) at the end — needed when the other phone is on Talk</label>
     <button id="sendBtn">Send</button>
     <button id="stopBtn">Stop</button>
     <div id="status"></div>
@@ -178,7 +179,13 @@ async function keepAwake(on){
 
 /* ---------- sending ---------- */
 let sending = false, torchStream = null, torchTrack = null;
-$('msg').addEventListener('input', () => { $('preview').textContent = dotsDashes($('msg').value); });
+function withOver(t){
+  const u = t.trim().toUpperCase();
+  return ($('addK').checked && u && u !== 'K' && !u.endsWith(' K')) ? t.trim() + ' K' : t;
+}
+try { $('addK').checked = localStorage.getItem('mb_addk') === '1'; } catch(e){}
+$('addK').onchange = e => { try { localStorage.setItem('mb_addk', e.target.checked ? '1' : '0'); } catch(e){} $('preview').textContent = dotsDashes(withOver($('msg').value)); };
+$('msg').addEventListener('input', () => { $('preview').textContent = dotsDashes(withOver($('msg').value)); });
 
 async function openTorch(){
   torchStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
@@ -196,7 +203,7 @@ function closeTorch(){
 const sleepUntil = t => new Promise(r => setTimeout(r, Math.max(0, t - performance.now())));
 
 async function sendMessage(){
-  const text = $('msg').value;
+  const text = withOver($('msg').value);
   const seq = timeline(text);
   if (!seq.length) { $('status').textContent = 'Nothing to send.'; return; }
   $('preview').textContent = dotsDashes(text);
