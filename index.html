@@ -241,6 +241,8 @@ async function sendMessage(){
   }
   await setLight(false);
   const wasStopped = !sending;
+  // Stay dark for 10 units so the receiver sees the end of the message before the page reappears.
+  if (!wasStopped) await sleepUntil(performance.now() + 10 * u);
   finishSending();
   if (useTorch) {
     const avg = switchTimes.length ? switchTimes.reduce((a,b)=>a+b,0)/switchTimes.length : 0;
@@ -266,7 +268,7 @@ $('flash').onclick = () => { sending = false; };
 /* ---------- decoder (same logic as the Android app) ---------- */
 const decoder = {
   unitMs: 120, init: false, minB: 0, maxB: 0, last: 0, start: 0,
-  lit: false, sym: '', text: '', spaceDone: true, level: 0,
+  lit: false, sym: '', text: '', spaceDone: true, level: 0, stuck: false,
   MIN_CONTRAST: 50, DRIFT: 20,
   feed(b, tMs){
     this.level = b;
@@ -279,15 +281,22 @@ const decoder = {
     const newLit = c < this.MIN_CONTRAST ? false : (this.lit ? b > this.minB + 0.4*c : b > this.minB + 0.6*c);
     const dur = tMs - this.start;
     if (newLit !== this.lit) {
-      if (this.lit) this.sym += dur < 2*this.unitMs ? '.' : '-';
+      if (this.lit && !this.stuck) this.sym += dur < 2*this.unitMs ? '.' : '-';
+      this.stuck = false;
       this.lit = newLit; this.start = tMs;
-    } else if (!this.lit) {
+    } else if (this.lit) {
+      // Light on far longer than a dash (e.g. a bright page after sending): end the letter and word.
+      if (!this.stuck && dur >= 7*this.unitMs) {
+        this.stuck = true; this.sym += '-';
+        this.text += (REVERSE[this.sym] || '?') + ' '; this.sym = ''; this.spaceDone = true;
+      }
+    } else {
       if (this.sym && dur >= 2*this.unitMs) { this.text += REVERSE[this.sym] || '?'; this.sym = ''; this.spaceDone = false; }
       if (!this.spaceDone && !this.sym && dur >= 5*this.unitMs) { this.text += ' '; this.spaceDone = true; }
     }
   },
   clear(){ this.text = ''; this.sym = ''; this.spaceDone = true; },
-  reset(){ this.init = false; this.lit = false; this.clear(); }
+  reset(){ this.init = false; this.lit = false; this.stuck = false; this.clear(); }
 };
 $('clearBtn').onclick = () => { decoder.clear(); $('decoded').textContent = ''; };
 
